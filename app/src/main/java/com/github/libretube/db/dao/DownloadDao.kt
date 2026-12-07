@@ -16,6 +16,7 @@ import com.github.libretube.db.obj.DownloadPlaylistWithDownload
 import com.github.libretube.db.obj.DownloadPlaylistWithDownloadWithItems
 import com.github.libretube.db.obj.DownloadSponsorBlockSegment
 import com.github.libretube.db.obj.DownloadWithItems
+import java.nio.file.Path
 
 @Dao
 interface DownloadDao {
@@ -42,6 +43,9 @@ interface DownloadDao {
 
     @Query("SELECT * FROM downloaditem WHERE id = :id")
     suspend fun findDownloadItemById(id: Int): DownloadItem?
+
+    @Query("SELECT * FROM downloaditem WHERE path = :path LIMIT 1")
+    suspend fun findDownloadItemByPath(path: Path): DownloadItem?
 
     @Query("DELETE FROM downloaditem WHERE id = :id")
     suspend fun deleteDownloadItemById(id: Int)
