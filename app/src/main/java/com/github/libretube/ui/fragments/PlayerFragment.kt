@@ -453,7 +453,7 @@ class PlayerFragment : Fragment(R.layout.fragment_player), CustomPlayerCallback 
         viewModel.segments.observe(viewLifecycleOwner) { segments ->
             binding.descriptionLayout.setSegments(segments)
             playerControlsBinding.exoProgress.setSegments(segments)
-            playerControlsBinding.sbToggle.isVisible = segments.isNotEmpty()
+            binding.player.setSponsorBlockAvailable(segments.isNotEmpty())
             getHighlight(segments)?.let {
                 lifecycleScope.launch(Dispatchers.IO) { initializeHighlight(it) }
             }
@@ -1060,7 +1060,7 @@ class PlayerFragment : Fragment(R.layout.fragment_player), CustomPlayerCallback 
     private fun setPlayerDefaults() {
         // reset the player view
         playerControlsBinding.exoProgress.clearSegments()
-        playerControlsBinding.sbToggle.isGone = true
+        binding.player.setSponsorBlockAvailable(false)
 
         // reset the comments to become reloaded later
         commentsViewModel.reset()

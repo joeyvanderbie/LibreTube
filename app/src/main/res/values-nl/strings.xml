@@ -539,4 +539,7 @@
     <string name="resume_all">Downloads hervatten</string>
     <string name="comment_verified">Geverifieerd</string>
     <string name="comment_pinned">Vast­gezet</string>
+    <string name="player_actions">Spelerknoppen</string>
+    <string name="player_actions_summary">Kies welke acties als pictogram in de speler staan en in welke volgorde</string>
+    <string name="player_actions_hint">Aangevinkte acties staan als pictogram in de spelerbalk, de rest in het ⋮ optiemenu. Sleep om de volgorde te wijzigen.</string>
 </resources>

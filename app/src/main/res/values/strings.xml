@@ -589,4 +589,7 @@
     <string name="download_location_permission_denied">Storage permission denied</string>
     <string name="download_location_existing_info">Already downloaded videos stay in their previous location.</string>
     <string name="about_ai_build" translatable="false">AI build by Sjowie and Claude AI, based on LibreTube</string>
+    <string name="player_actions">Player buttons</string>
+    <string name="player_actions_summary">Choose which actions are shown as icons in the player and in which order</string>
+    <string name="player_actions_hint">Checked actions are shown as icons in the player bar, the others in the ⋮ options menu. Drag to change the order.</string>
 </resources>

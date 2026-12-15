@@ -11,9 +11,11 @@ import android.os.Looper
 import android.text.format.DateUtils
 import android.util.AttributeSet
 import android.view.KeyEvent
+import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.Window
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.widget.TooltipCompat
@@ -45,6 +47,8 @@ import com.github.libretube.databinding.CustomExoPlayerViewTemplateBinding
 import com.github.libretube.databinding.DoubleTapOverlayBinding
 import com.github.libretube.databinding.ExoStyledPlayerControlViewBinding
 import com.github.libretube.databinding.PlayerGestureControlsViewBinding
+import com.github.libretube.databinding.PlayerTopBarButtonBinding
+import com.github.libretube.enums.PlayerAction
 import com.github.libretube.enums.PlayerCommand
 import com.github.libretube.enums.menuoption.ResizeBottomSheetItem
 import com.github.libretube.extensions.dpToPx
@@ -57,6 +61,7 @@ import com.github.libretube.extensions.togglePlayPauseState
 import com.github.libretube.extensions.updateIfChanged
 import com.github.libretube.helpers.AudioHelper
 import com.github.libretube.helpers.BrightnessHelper
+import com.github.libretube.helpers.PlayerActionsHelper
 import com.github.libretube.helpers.PlayerHelper
 import com.github.libretube.helpers.PreferenceHelper
 import com.github.libretube.helpers.WindowHelper
@@ -297,9 +302,6 @@ class CustomExoPlayerView(
                 args.getString(IntentData.videoId) ?: return@setFragmentResultListener
             )
         }
-        binding.queueToggle.setOnClickListener {
-            PlayingQueueSheet().show(supportFragmentManager, null)
-        }
 
         updateMarginsByFullscreenMode()
 
@@ -315,39 +317,9 @@ class CustomExoPlayerView(
             updateResolution(isFullscreen)
         }
 
-        val updateSbImageResource = {
-            binding.sbToggle.setImageResource(
-                if (sponsorBlockAutoSkip) R.drawable.ic_sb_enabled else R.drawable.ic_sb_disabled
-            )
-        }
-        updateSbImageResource()
-        binding.sbToggle.setOnClickListener {
-            sponsorBlockAutoSkip = !sponsorBlockAutoSkip
-            (player as? MediaController)?.sendCustomCommand(
-                AbstractPlayerService.runPlayerActionCommand, bundleOf(
-                    PlayerCommand.SET_SB_AUTO_SKIP_ENABLED.name to sponsorBlockAutoSkip
-                )
-            )
-            updateSbImageResource()
-        }
-
         syncQueueButtons()
 
-        binding.sbSubmit.isVisible =
-            PreferenceHelper.getBoolean(PreferenceKeys.CONTRIBUTE_TO_SB, false)
-        binding.sbSubmit.setOnClickListener {
-            val submitSegmentDialog = SubmitSegmentDialog()
-            submitSegmentDialog.arguments = buildSbBundleArgs() ?: return@setOnClickListener
-            submitSegmentDialog.show((context as BaseActivity).supportFragmentManager, null)
-        }
-
-        binding.dearrowSubmit.isVisible =
-            PreferenceHelper.getBoolean(PreferenceKeys.CONTRIBUTE_TO_DEARROW, false)
-        binding.dearrowSubmit.setOnClickListener {
-            val submitDialog = SubmitDeArrowDialog()
-            submitDialog.arguments = buildSbBundleArgs() ?: return@setOnClickListener
-            submitDialog.show((context as BaseActivity).supportFragmentManager, null)
-        }
+        setupActionButtons()
 
         binding.playPauseBTN.setOnClickListener {
             player.togglePlayPauseState()
@@ -585,8 +557,128 @@ class CustomExoPlayerView(
         }
     }
 
-    fun getOptionsMenuItems(): List<BottomSheetItem> = listOf(
-        BottomSheetItem(
+    private val actionButtons = mutableMapOf<PlayerAction, ImageButton>()
+    private var sponsorBlockAvailable = false
+
+    /**
+     * Register the buttons of all player actions and show the ones the user placed in the
+     * player bar, in the user's order.
+     */
+    private fun setupActionButtons() {
+        if (actionButtons.isEmpty()) {
+            actionButtons[PlayerAction.DEARROW] = binding.dearrowSubmit
+            actionButtons[PlayerAction.SPONSORBLOCK] = binding.sbToggle
+            actionButtons[PlayerAction.CREATE_SEGMENT] = binding.sbSubmit
+            actionButtons[PlayerAction.QUEUE] = binding.queueToggle
+
+            val inflater = LayoutInflater.from(context)
+            PlayerAction.entries.filter { it !in actionButtons }.forEach { action ->
+                val button = PlayerTopBarButtonBinding.inflate(
+                    inflater,
+                    binding.exoTopBarRight,
+                    false
+                ).root
+                button.setImageResource(action.icon)
+                button.contentDescription = context.getString(action.title)
+                TooltipCompat.setTooltipText(button, context.getString(action.title))
+                actionButtons[action] = button
+            }
+
+            actionButtons.forEach { (action, button) ->
+                button.setOnClickListener { onPlayerActionClicked(action) }
+            }
+        }
+
+        updateSbToggleIcon()
+        applyActionLayout()
+    }
+
+    /**
+     * Re-arrange the action icons in the player bar according to the user's preference.
+     */
+    fun applyActionLayout() {
+        if (actionButtons.isEmpty()) return
+
+        val container = binding.exoTopBarRight
+        actionButtons.values.forEach { container.removeView(it) }
+
+        var index = container.indexOfChild(binding.toggleOptions)
+        PlayerActionsHelper.getLayout().bar.forEach { action ->
+            val button = actionButtons[action] ?: return@forEach
+            button.isVisible = isActionAvailable(action)
+            container.addView(button, index++)
+        }
+    }
+
+    /**
+     * Whether SponsorBlock segments are available for the current video.
+     */
+    fun setSponsorBlockAvailable(available: Boolean) {
+        if (sponsorBlockAvailable == available) return
+        sponsorBlockAvailable = available
+        applyActionLayout()
+    }
+
+    private fun isActionAvailable(action: PlayerAction) = when (action) {
+        PlayerAction.DEARROW ->
+            PreferenceHelper.getBoolean(PreferenceKeys.CONTRIBUTE_TO_DEARROW, false)
+
+        PlayerAction.CREATE_SEGMENT ->
+            PreferenceHelper.getBoolean(PreferenceKeys.CONTRIBUTE_TO_SB, false)
+
+        PlayerAction.SPONSORBLOCK -> sponsorBlockAvailable
+        else -> true
+    }
+
+    private fun updateSbToggleIcon() {
+        binding.sbToggle.setImageResource(
+            if (sponsorBlockAutoSkip) R.drawable.ic_sb_enabled else R.drawable.ic_sb_disabled
+        )
+    }
+
+    private fun toggleSponsorBlockAutoSkip() {
+        sponsorBlockAutoSkip = !sponsorBlockAutoSkip
+        (player as? MediaController)?.sendCustomCommand(
+            AbstractPlayerService.runPlayerActionCommand, bundleOf(
+                PlayerCommand.SET_SB_AUTO_SKIP_ENABLED.name to sponsorBlockAutoSkip
+            )
+        )
+        updateSbToggleIcon()
+    }
+
+    private fun onPlayerActionClicked(action: PlayerAction) {
+        when (action) {
+            PlayerAction.DEARROW -> {
+                val submitDialog = SubmitDeArrowDialog()
+                submitDialog.arguments = buildSbBundleArgs() ?: return
+                submitDialog.show(supportFragmentManager, null)
+            }
+
+            PlayerAction.SPONSORBLOCK -> toggleSponsorBlockAutoSkip()
+            PlayerAction.CREATE_SEGMENT -> {
+                val submitSegmentDialog = SubmitSegmentDialog()
+                submitSegmentDialog.arguments = buildSbBundleArgs() ?: return
+                submitSegmentDialog.show(supportFragmentManager, null)
+            }
+
+            PlayerAction.QUEUE -> PlayingQueueSheet().show(supportFragmentManager, null)
+            PlayerAction.CAPTIONS -> onCaptionsClicked()
+            PlayerAction.PLAYBACK_SPEED -> onPlaybackSpeedClicked()
+            PlayerAction.QUALITY -> onQualityClicked()
+            PlayerAction.AUDIO_TRACK -> onAudioStreamClicked()
+            PlayerAction.REPEAT_MODE -> onRepeatModeClicked()
+            PlayerAction.RESIZE_MODE -> onResizeModeClicked()
+            PlayerAction.SLEEP_TIMER -> onSleepTimerClicked()
+            PlayerAction.STATS -> onStatsClicked()
+        }
+    }
+
+    fun getOptionsMenuItems(): List<BottomSheetItem> = PlayerActionsHelper.getLayout().menu
+        .filter { isActionAvailable(it) }
+        .map { getOptionsMenuItem(it) }
+
+    private fun getOptionsMenuItem(action: PlayerAction): BottomSheetItem = when (action) {
+        PlayerAction.REPEAT_MODE -> BottomSheetItem(
             BottomSheetItemTitle.Text(context.getString(R.string.repeat_mode)),
             R.drawable.ic_repeat,
             {
@@ -599,19 +691,22 @@ class CustomExoPlayerView(
             }
         ) {
             onRepeatModeClicked()
-        },
-        resizeModes.first { it.aspectRatioKey == resizeMode }.let { resizeMode ->
+        }
+
+        PlayerAction.RESIZE_MODE -> {
+            val currentResizeMode = resizeModes.first { it.aspectRatioKey == resizeMode }
             BottomSheetItem(
                 BottomSheetItemTitle.Text(context.getString(R.string.player_resize_mode)),
-                resizeMode.drawable,
+                currentResizeMode.drawable,
                 {
-                    BottomSheetItemTitle.Text(resizeMode.title.getText(context))
+                    BottomSheetItemTitle.Text(currentResizeMode.title.getText(context))
                 }
             ) {
                 onResizeModeClicked()
             }
-        },
-        BottomSheetItem(
+        }
+
+        PlayerAction.PLAYBACK_SPEED -> BottomSheetItem(
             BottomSheetItemTitle.Text(context.getString(R.string.playback_speed)),
             R.drawable.ic_speed,
             {
@@ -619,8 +714,9 @@ class CustomExoPlayerView(
             }
         ) {
             onPlaybackSpeedClicked()
-        },
-        BottomSheetItem(
+        }
+
+        PlayerAction.SLEEP_TIMER -> BottomSheetItem(
             BottomSheetItemTitle.Text(context.getString(R.string.sleep_timer)),
             R.drawable.ic_sleep,
             {
@@ -639,22 +735,25 @@ class CustomExoPlayerView(
             }
         ) {
             onSleepTimerClicked()
-        },
-        BottomSheetItem(
+        }
+
+        PlayerAction.QUALITY -> BottomSheetItem(
             BottomSheetItemTitle.Text(context.getString(R.string.quality)),
             R.drawable.ic_hd,
             { this.getCurrentResolutionSummary().let(BottomSheetItemTitle::Text) }
         ) {
             onQualityClicked()
-        },
-        BottomSheetItem(
+        }
+
+        PlayerAction.AUDIO_TRACK -> BottomSheetItem(
             BottomSheetItemTitle.Text(context.getString(R.string.audio_track)),
             R.drawable.ic_audio,
             { this.getCurrentAudioTrackTitle().let(BottomSheetItemTitle::Text) }
         ) {
             onAudioStreamClicked()
-        },
-        BottomSheetItem(
+        }
+
+        PlayerAction.CAPTIONS -> BottomSheetItem(
             BottomSheetItemTitle.Text(context.getString(R.string.captions)),
             R.drawable.ic_caption,
             {
@@ -664,14 +763,33 @@ class CustomExoPlayerView(
             }
         ) {
             onCaptionsClicked()
-        },
-        BottomSheetItem(
+        }
+
+        PlayerAction.STATS -> BottomSheetItem(
             BottomSheetItemTitle.Text(context.getString(R.string.stats_for_nerds)),
             R.drawable.ic_info
         ) {
             onStatsClicked()
         }
-    )
+
+        PlayerAction.SPONSORBLOCK -> BottomSheetItem(
+            BottomSheetItemTitle.Text(context.getString(R.string.sponsorblock)),
+            if (sponsorBlockAutoSkip) R.drawable.ic_sb_enabled else R.drawable.ic_sb_disabled,
+            {
+                val text = if (sponsorBlockAutoSkip) R.string.enabled else R.string.disabled
+                BottomSheetItemTitle.Text(context.getString(text))
+            }
+        ) {
+            onPlayerActionClicked(action)
+        }
+
+        PlayerAction.DEARROW, PlayerAction.CREATE_SEGMENT, PlayerAction.QUEUE -> BottomSheetItem(
+            BottomSheetItemTitle.Text(context.getString(action.title)),
+            action.icon
+        ) {
+            onPlayerActionClicked(action)
+        }
+    }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun getCurrentResolutionSummary(): String {

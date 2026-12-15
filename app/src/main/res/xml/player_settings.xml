@@ -42,6 +42,12 @@
 
     <PreferenceCategory app:title="@string/behavior">
 
+        <Preference
+            android:icon="@drawable/ic_player_settings"
+            android:summary="@string/player_actions_summary"
+            app:key="player_actions"
+            app:title="@string/player_actions" />
+
         <com.github.libretube.ui.views.SliderPreference
             android:icon="@drawable/ic_skip"
             app:defValue="10.0"

@@ -12,6 +12,7 @@ import com.github.libretube.R
 import com.github.libretube.constants.PreferenceKeys
 import com.github.libretube.helpers.LocaleHelper
 import com.github.libretube.ui.base.BasePreferenceFragment
+import com.github.libretube.ui.dialogs.PlayerActionsDialog
 
 class PlayerSettings : BasePreferenceFragment() {
 
@@ -29,6 +30,11 @@ class PlayerSettings : BasePreferenceFragment() {
             } catch (e: ActivityNotFoundException) {
                 Toast.makeText(activity, R.string.error, Toast.LENGTH_SHORT).show()
             }
+            true
+        }
+
+        findPreference<Preference>(PreferenceKeys.PLAYER_ACTIONS)?.setOnPreferenceClickListener {
+            PlayerActionsDialog().show(childFragmentManager, null)
             true
         }
 
