@@ -6,6 +6,9 @@ import android.app.PendingIntent.FLAG_CANCEL_CURRENT
 import android.app.PendingIntent.FLAG_UPDATE_CURRENT
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Binder
@@ -49,6 +52,9 @@ import com.github.libretube.helpers.ImageHelper
 import com.github.libretube.helpers.NetworkHelper
 import com.github.libretube.helpers.PlayerHelper
 import com.github.libretube.helpers.ProxyHelper
+import com.github.libretube.helpers.metadata.DownloadFileName
+import com.github.libretube.helpers.metadata.MediaTagWriter
+import com.github.libretube.helpers.metadata.MediaTags
 import com.github.libretube.obj.DownloadStatus
 import com.github.libretube.parcelable.DownloadData
 import com.github.libretube.receivers.NotificationReceiver
@@ -60,6 +66,7 @@ import com.github.libretube.repo.DownloadProvider
 import com.github.libretube.repo.RawByteStreamDownloadProvider
 import com.github.libretube.repo.SabrDownloadProvider
 import com.github.libretube.ui.activities.MainActivity
+import com.github.libretube.ui.dialogs.ShareDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +80,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okio.buffer
 import okio.sink
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
@@ -81,6 +89,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.io.path.createFile
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.div
+import kotlin.io.path.exists
 import kotlin.io.path.fileSize
 
 /**
@@ -347,6 +356,7 @@ class DownloadService : LifecycleService() {
 
         if (isCompleted) {
             if (item.type == FileType.AUDIO) convertAudioContainer(item)
+            if (item.type != FileType.SUBTITLE) writeMetadata(item)
 
             setPauseNotification(notificationBuilder, item, true)
             _downloadFlow.emit(item.id to DownloadStatus.Completed)
@@ -368,7 +378,18 @@ class DownloadService : LifecycleService() {
      * Store downloaded WebM audio files as Ogg Opus files (.opus), video files are not affected.
      */
     private suspend fun convertAudioContainer(item: DownloadItem) = withContext(Dispatchers.IO) {
-        val convertedPath = AudioRemuxHelper.remuxWebmOpusToOgg(item.path) ?: return@withContext
+        if (!AudioRemuxHelper.canRemuxToOgg(item.path)) return@withContext
+
+        val (baseName, _) = DownloadFileName.split(item.fileName, 1)
+        val directory = item.path.parent
+        val opusFileName = getUniqueFileName(
+            directory,
+            DownloadFileName.fileName(baseName, AudioRemuxHelper.OPUS_EXTENSION),
+            1,
+            item
+        )
+        val convertedPath = AudioRemuxHelper.remuxWebmOpusToOgg(item.path, directory / opusFileName)
+            ?: return@withContext
 
         item.path = convertedPath
         item.fileName = convertedPath.fileName.toString()
@@ -376,6 +397,86 @@ class DownloadService : LifecycleService() {
         // has been finished
         item.downloadSize = convertedPath.fileSize()
         Database.downloadDao().updateDownloadItem(item)
+    }
+
+    /**
+     * Writes the title, author, date, description, link and thumbnail of the video into the
+     * downloaded file, so that it can be shown by other music and video players.
+     */
+    private suspend fun writeMetadata(item: DownloadItem) = withContext(Dispatchers.IO) {
+        if (!MediaTagWriter.isSupported(item.path)) return@withContext
+        val download = Database.downloadDao().findById(item.videoId)?.download ?: return@withContext
+
+        val tags = MediaTags(
+            title = download.title,
+            artist = download.uploader,
+            date = download.uploadDate?.toString(),
+            description = download.description,
+            url = "${ShareDialog.YOUTUBE_FRONTEND_URL}/watch?v=${item.videoId}",
+            encoder = getString(R.string.app_name),
+            coverJpeg = loadCoverJpeg(download)
+        )
+
+        try {
+            if (MediaTagWriter.write(item.path, tags)) {
+                // the file size changed, which is used to check whether the download is finished
+                item.downloadSize = item.path.fileSize()
+                Database.downloadDao().updateDownloadItem(item)
+            }
+        } catch (e: Exception) {
+            // the downloaded file is kept unchanged without metadata
+            Log.e(TAG(), "Failed to write metadata to ${item.path}", e)
+        }
+
+        // make the file visible to other apps if it's stored in the shared storage
+        MediaScannerConnection.scanFile(this@DownloadService, arrayOf(item.path.toString()), null, null)
+    }
+
+    /**
+     * The thumbnail of the video as JPEG image, the format that's supported by all players.
+     */
+    private suspend fun loadCoverJpeg(download: Download): ByteArray? {
+        val thumbnail = download.thumbnailPath
+            ?.takeIf { runCatching { it.fileSize() > 0 }.getOrDefault(false) }
+            ?.let { BitmapFactory.decodeFile(it.toString()) }
+            // the thumbnail is downloaded in parallel and might not be available yet
+            ?: cachedStreamsInfo[download.videoId]?.thumbnailUrl
+                ?.let { ImageHelper.getImage(this, it) }
+            ?: return null
+
+        return ByteArrayOutputStream().use { output ->
+            thumbnail.compress(Bitmap.CompressFormat.JPEG, COVER_JPEG_QUALITY, output)
+            output.toByteArray()
+        }
+    }
+
+    /**
+     * Returns [fileName], or the file name with a counter (e.g. `Author - Title (2).m4a`) if
+     * there is already a file with that name that doesn't belong to an older download of the same
+     * video, so that no other files are overwritten.
+     *
+     * @param extensionParts number of dot separated parts of the extension, e.g. 2 for `en.srt`
+     */
+    private suspend fun getUniqueFileName(
+        directory: Path,
+        fileName: String,
+        extensionParts: Int,
+        item: DownloadItem
+    ): String {
+        val (baseName, extension) = DownloadFileName.split(fileName, extensionParts)
+        var counter = 1
+        while (true) {
+            val candidate = DownloadFileName.fileName(baseName, extension, counter)
+            val path = directory / candidate
+            if (!path.exists()) return candidate
+
+            val owner = Database.downloadDao().findDownloadItemByPath(path)
+            if (owner != null && owner.videoId == item.videoId && owner.type == item.type) {
+                // re-download of the same video, the old file is replaced
+                return candidate
+            }
+            counter++
+        }
     }
 
     private suspend fun startNextEnqueueDownload() {
@@ -425,13 +526,20 @@ class DownloadService : LifecycleService() {
      * for the requested file.
      */
     private fun start(item: DownloadItem) {
-        item.path = when (item.type) {
-            FileType.AUDIO -> getDownloadPath(DownloadHelper.AUDIO_DIR, item.fileName)
-            FileType.VIDEO -> getDownloadPath(DownloadHelper.VIDEO_DIR, item.fileName)
-            FileType.SUBTITLE -> getDownloadPath(DownloadHelper.SUBTITLE_DIR, item.fileName)
-        }.apply { deleteIfExists() }.createFile()
-
         lifecycleScope.launch(coroutineContext) {
+            val directory = DownloadHelper.getDownloadDir(
+                this@DownloadService,
+                when (item.type) {
+                    FileType.AUDIO -> DownloadHelper.AUDIO_DIR
+                    FileType.VIDEO -> DownloadHelper.VIDEO_DIR
+                    FileType.SUBTITLE -> DownloadHelper.SUBTITLE_DIR
+                }
+            )
+            // subtitles have the language as part of their extension, e.g. `en.srt`
+            val extensionParts = if (item.type == FileType.SUBTITLE && item.language != null) 2 else 1
+            item.fileName = getUniqueFileName(directory, item.fileName, extensionParts, item)
+            item.path = (directory / item.fileName).apply { deleteIfExists() }.createFile()
+
             item.id = Database.downloadDao().insertDownloadItem(item).toInt()
 
             if (mayStartNewDownload()) {
@@ -693,6 +801,7 @@ class DownloadService : LifecycleService() {
 
     companion object {
         private const val DOWNLOAD_NOTIFICATION_GROUP = "download_notification_group"
+        private const val COVER_JPEG_QUALITY = 90
         const val ACTION_SERVICE_STARTED =
             "com.github.libretube.services.DownloadService.ACTION_SERVICE_STARTED"
         const val ACTION_SERVICE_STOPPED =

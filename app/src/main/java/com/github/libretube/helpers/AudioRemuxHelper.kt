@@ -14,7 +14,6 @@ import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.extension
 import kotlin.io.path.fileSize
-import kotlin.io.path.nameWithoutExtension
 
 /**
  * Converts downloaded audio files into the container that matches their codec, without
@@ -22,7 +21,7 @@ import kotlin.io.path.nameWithoutExtension
  */
 object AudioRemuxHelper {
     private const val WEBM_EXTENSION = "webm"
-    private const val OPUS_EXTENSION = "opus"
+    const val OPUS_EXTENSION = "opus"
     private const val DEFAULT_MAX_SAMPLE_SIZE = 256 * 1024
 
     /**
@@ -32,13 +31,12 @@ object AudioRemuxHelper {
      * containing Opus audio, the conversion fails, or the Android version doesn't support
      * writing Ogg files (Android 10+ is required), the original file is kept.
      *
+     * @param output path of the .opus file to create
      * @return the path of the converted file, or null if the original file has been kept
      */
-    fun remuxWebmOpusToOgg(input: Path): Path? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        if (!input.extension.equals(WEBM_EXTENSION, ignoreCase = true)) return null
+    fun remuxWebmOpusToOgg(input: Path, output: Path): Path? {
+        if (!canRemuxToOgg(input)) return null
 
-        val output = input.resolveSibling("${input.nameWithoutExtension}.$OPUS_EXTENSION")
         return try {
             if (remuxToOgg(input, output)) {
                 input.deleteIfExists()
@@ -53,6 +51,12 @@ object AudioRemuxHelper {
             null
         }
     }
+
+    /**
+     * Whether [remuxWebmOpusToOgg] can convert the given file on this device.
+     */
+    fun canRemuxToOgg(input: Path) = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        input.extension.equals(WEBM_EXTENSION, ignoreCase = true)
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun remuxToOgg(input: Path, output: Path): Boolean {
