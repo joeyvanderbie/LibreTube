@@ -59,6 +59,13 @@ data class PipedStream(
         downloadSize = contentLength
     )
 
+    /**
+     * Whether the stream is using high dynamic range colors.
+     *
+     */
+    // Source: https://gist.github.com/MartinEesmaa/2f4b261cb90a47e9c41ba115a011a4aa
+    fun isHdr() = itag!! in 330..337 || itag in 694..702
+
     companion object {
         private const val AUDIO_MP4_MIME_TYPE = "audio/mp4"
         private const val M4A_EXTENSION = "m4a"
